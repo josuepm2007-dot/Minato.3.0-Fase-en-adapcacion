@@ -1,0 +1,6 @@
+{
+  "name": "MINATO AI STUDIO",
+  "description": "Entorno web multi-agente para trabajar con múltiples proveedores de IA, gestionar conversaciones persistentes e interactuar con proyectos mediante un agente de programación controlado.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

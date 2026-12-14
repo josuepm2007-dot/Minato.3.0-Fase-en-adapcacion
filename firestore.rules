@@ -1,0 +1,285 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'email', 'displayName', 'selectedProvider', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
+        && (!('selectedProvider' in data) || (data.selectedProvider is string && data.selectedProvider.size() <= 80))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'messageCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'customInstructions', 'messageCount', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && (!('customInstructions' in data) || (data.customInstructions is string && data.customInstructions.size() <= 8000))
+        && data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 100000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data, userId, conversationId) {
+      return data.keys().hasAll(['ownerId', 'conversationId', 'role', 'content', 'provider', 'model', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'conversationId', 'role', 'content', 'provider', 'model', 'attachments', 'createdAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId
+        && data.conversationId is string && data.conversationId == conversationId
+        && data.role in ['user', 'assistant']
+        && data.content is string && data.content.size() <= 200000
+        && data.provider is string && data.provider.size() <= 80
+        && data.model is string && data.model.size() <= 160
+        && (!('attachments' in data) || (
+          data.attachments is list
+          && data.attachments.size() <= 10
+          && (data.attachments.size() == 0 || (
+            data.attachments[0] is map
+            && data.attachments[0].keys().hasAny(['id', 'filename', 'name'])
+          ))
+        ))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidProvider(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'type', 'url', 'model', 'key', 'enabled', 'priority', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'type', 'url', 'model', 'key', 'backupKeys', 'enabled', 'priority', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.type in ['auto', 'openai_compatible', 'gemini', 'anthropic', 'ollama']
+        && data.url is string && data.url.size() >= 8 && data.url.size() <= 500
+        && data.model is string && data.model.size() >= 1 && data.model.size() <= 160
+        && data.key is string && data.key.size() <= 500
+        && (!('backupKeys' in data) || (
+          data.backupKeys is list
+          && data.backupKeys.size() <= 10
+          && (data.backupKeys.size() == 0 || (
+            data.backupKeys[0] is map
+            && data.backupKeys[0].keys().hasAll(['label', 'key', 'exhausted'])
+            && data.backupKeys[0].keys().hasOnly(['label', 'key', 'exhausted'])
+            && data.backupKeys[0].label is string && data.backupKeys[0].label.size() <= 60
+            && data.backupKeys[0].key is string && data.backupKeys[0].key.size() <= 500
+            && data.backupKeys[0].exhausted is bool
+          ))
+        ))
+        && data.enabled is bool
+        && data.priority is int && data.priority >= 1 && data.priority <= 999
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAgentProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'role', 'enabled', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'role', 'specialty', 'providerName', 'modelId', 'systemInstructions', 'canWriteFiles', 'enabled', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.role is string && data.role.size() >= 1 && data.role.size() <= 40
+        && (!('specialty' in data) || (data.specialty is string && data.specialty.size() <= 240))
+        && (!('providerName' in data) || (data.providerName is string && data.providerName.size() <= 80))
+        && (!('modelId' in data) || (data.modelId is string && data.modelId.size() <= 160))
+        && (!('systemInstructions' in data) || (data.systemInstructions is string && data.systemInstructions.size() <= 8000))
+        && (!('canWriteFiles' in data) || data.canWriteFiles is bool)
+        && data.enabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMemoryItem(data, userId) {
+      return data.keys().hasAll(['ownerId', 'scope', 'scopeId', 'title', 'content', 'pinned', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'scope', 'scopeId', 'tier', 'title', 'content', 'pinned', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId
+        && data.scope in ['global', 'project', 'conversation', 'agent', 'task_history', 'short_term', 'long_term']
+        && (!('tier' in data) || data.tier in ['short_term', 'project', 'long_term'])
+        && data.scopeId is string && data.scopeId.size() <= 300
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 12000
+        && data.pinned is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGlobalSession(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'mode', 'maxRounds', 'freeModeOnly', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'mode', 'maxRounds', 'freeModeOnly', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.mode in ['parallel', 'rounds', 'review']
+        && data.maxRounds is int && data.maxRounds >= 1 && data.maxRounds <= 5
+        && data.freeModeOnly is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'selectedProvider', 'updatedAt']);
+      allow delete: if false;
+
+      match /conversations/{conversationId} {
+        allow get: if isValidId(userId) && isValidId(conversationId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(conversationId)
+          && isOwner(userId)
+          && isValidConversation(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(conversationId)
+          && isOwner(userId)
+          && isValidConversation(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['messageCount', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'messageCount', 'updatedAt'])
+          );
+        allow delete: if isValidId(userId) && isValidId(conversationId) && isOwner(userId);
+
+        match /messages/{messageId} {
+          allow get: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId) && isOwner(userId);
+          allow list: if isValidId(userId) && isValidId(conversationId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow create: if isValidId(userId)
+            && isValidId(conversationId)
+            && isValidId(messageId)
+            && isOwner(userId)
+            && isValidMessage(incoming(), userId, conversationId)
+            && incoming().createdAt == request.time
+            && existsAfter(/databases/$(database)/documents/users/$(userId)/conversations/$(conversationId));
+          allow update: if false;
+          allow delete: if isValidId(userId) && isValidId(conversationId) && isValidId(messageId) && isOwner(userId);
+        }
+      }
+
+      match /providers/{providerId} {
+        allow get: if isValidId(userId) && isValidId(providerId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(providerId)
+          && isOwner(userId)
+          && isValidProvider(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(providerId)
+          && isOwner(userId)
+          && isValidProvider(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'url', 'model', 'key', 'backupKeys', 'enabled', 'priority', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(providerId) && isOwner(userId);
+      }
+
+      match /agents/{agentId} {
+        allow get: if isValidId(userId) && isValidId(agentId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(agentId)
+          && isOwner(userId)
+          && isValidAgentProfile(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(agentId)
+          && isOwner(userId)
+          && isValidAgentProfile(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'specialty', 'providerName', 'modelId', 'systemInstructions', 'canWriteFiles', 'enabled', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(agentId) && isOwner(userId);
+      }
+
+      match /memory/{memoryId} {
+        allow get: if isValidId(userId) && isValidId(memoryId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(memoryId)
+          && isOwner(userId)
+          && isValidMemoryItem(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(memoryId)
+          && isOwner(userId)
+          && isValidMemoryItem(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['scope', 'scopeId', 'tier', 'title', 'content', 'pinned', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(memoryId) && isOwner(userId);
+      }
+
+      match /globalSessions/{sessionId} {
+        allow get: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(sessionId)
+          && isOwner(userId)
+          && isValidGlobalSession(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(sessionId)
+          && isOwner(userId)
+          && isValidGlobalSession(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'mode', 'maxRounds', 'freeModeOnly', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+      }
+    }
+  }
+}
